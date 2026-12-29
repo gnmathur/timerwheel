@@ -23,7 +23,10 @@ public interface ManualWheelTimer extends WheelTimer {
     /** Moves the clock forward by {@code duration}, running every task that becomes due. */
     void advance(Duration duration);
 
-    /** Runs any work that is due now without moving the clock, for example timers scheduled for zero delay. */
+    /**
+     * Runs any work that is due now, without moving the clock. A timeout scheduled for zero delay is not
+     * due yet: like every other timeout it runs on a later tick, so the clock has to move first.
+     */
     default void runDue() {
         advance(Duration.ZERO);
     }

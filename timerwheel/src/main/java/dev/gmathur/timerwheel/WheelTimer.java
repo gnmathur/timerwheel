@@ -29,6 +29,8 @@ import java.util.function.Supplier;
  *   <li>{@code schedule} and {@link Timeout#cancel()} are safe to call from any thread, and never block.</li>
  *   <li>Tasks run on the timer's single worker thread, unless an {@link Builder#executor executor} is
  *       configured. On the worker, tasks must be short: a slow task delays every other timer.</li>
+ *   <li>With an executor, tasks are handed over in deadline order, but the executor decides when each
+ *       one runs.</li>
  *   <li>A task that throws never stops the timer. Its exception goes to the error handler.</li>
  * </ul>
  */
@@ -55,8 +57,12 @@ public interface WheelTimer extends AutoCloseable {
     TimerStats stats();
 
     /**
-     * Stops the timer: no more tasks run, and further calls to {@code schedule} are rejected. Waits for
-     * the worker thread to finish the task it is running, if any. Calling it again does nothing.
+     * Stops the timer: no more tasks are handed over to run, and further calls to {@code schedule} are
+     * rejected. Waits for the worker thread to finish the task it is running, if any. Calling it again
+     * does nothing.
+     *
+     * <p>With an {@link Builder#executor executor}, tasks that were handed over earlier may still be
+     * waiting in it, and can start after this method returns.
      *
      * @return the timeouts that will now never run; each is marked cancelled
      * @throws IllegalStateException if called from one of the timer's own tasks on the worker thread,
