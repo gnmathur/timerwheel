@@ -115,6 +115,10 @@ public interface WheelTimer extends AutoCloseable {
          * The engine that stores the timeouts, for example {@code () -> TickTimer.hashedWheel(512)}.
          * Called once, when the timer is built. The engine is confined to the worker thread.
          * Default: a hierarchical wheel of 64 buckets per level, which handles any delay.
+         *
+         * <p>{@link TickTimer#wheel} limits how long a delay can be. The worker finds out only after
+         * {@code schedule} has returned, so a timeout the engine refuses is cancelled, and a
+         * {@link RejectedExecutionException} goes to {@link #onError}.
          */
         public Builder engine(Supplier<? extends TickTimer> engine) {
             this.engine = Objects.requireNonNull(engine, "engine");
@@ -147,7 +151,7 @@ public interface WheelTimer extends AutoCloseable {
             return this;
         }
 
-        /** Receives anything a task throws, and executor rejections. Default: log it. */
+        /** Receives anything a task throws, and executor or engine rejections. Default: log it. */
         public Builder onError(Consumer<? super Throwable> onError) {
             this.onError = Objects.requireNonNull(onError, "onError");
             return this;
