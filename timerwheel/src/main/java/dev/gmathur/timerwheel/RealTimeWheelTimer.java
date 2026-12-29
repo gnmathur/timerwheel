@@ -50,6 +50,11 @@ class RealTimeWheelTimer implements WheelTimer {
     private static final int RUNNING = 0;
     private static final int STOPPED = 1;
 
+    /** How far the backlog may exceed {@code maxPending} before {@code schedule} rejects. */
+    static final int BACKLOG_ALLOWANCE = 1 << 16;
+    /** The worker is woken early each time the backlog reaches a multiple of this. A power of two. */
+    static final int WAKE_EVERY = 1 << 12;
+
     private final TickTimer engine;           // confined to the worker (or to advance() when manual)
     private final NanoClock clock;
     private final long tickNanos;
@@ -60,9 +65,18 @@ class RealTimeWheelTimer implements WheelTimer {
 
     /** Newly scheduled handles, waiting to be moved into the engine. Many producers, one consumer. */
     private final Queue<Handle> inbox = new ConcurrentLinkedQueue<>();
+    /**
+     * How many handles are in the inbox, counting those cancelled there. {@link #pending} does not count
+     * cancelled handles, but they take up memory until the worker removes them. Producers add one before
+     * they hand over; the worker subtracts a whole pass at once, so the hot path pays for one update.
+     */
+    private final AtomicLong backlog = new AtomicLong();
+    private final long maxBacklog;
     /** Handles cancelled after (possibly) reaching the engine, whose engine node can now be freed. */
     private final Queue<Handle> cancellations = new ConcurrentLinkedQueue<>();
 
+    /** Whether the last pass left cancelled handles behind. Engine thread only. */
+    private boolean moreToUnlink;
     /** Handles the engine refused on this pass, to be tried once more. Engine thread only. */
     private final Queue<Handle> refused = new ArrayDeque<>();
 
@@ -95,6 +109,8 @@ class RealTimeWheelTimer implements WheelTimer {
         this.tickNanos = config.tickDuration.toNanos();
         this.executor = config.executor;
         this.maxPending = config.maxPending;
+        this.maxBacklog = maxPending > Long.MAX_VALUE - BACKLOG_ALLOWANCE
+                ? Long.MAX_VALUE : maxPending + BACKLOG_ALLOWANCE;
         Consumer<? super Throwable> handler = config.onError;
         this.onError = shieldErrorHandler ? shielded(handler) : handler;
         this.startNanos = clock.nanoTime();
@@ -136,6 +152,12 @@ class RealTimeWheelTimer implements WheelTimer {
             pending.decrementAndGet();
             throw new RejectedExecutionException("too many pending timeouts (maxPending = " + maxPending + ")");
         }
+        long queued = backlog.incrementAndGet();
+        if (queued > maxBacklog) {
+            backlog.decrementAndGet();
+            pending.decrementAndGet();
+            throw new RejectedExecutionException("too many timeouts waiting for the worker (limit = " + maxBacklog + ")");
+        }
         var handle = new Handle(task, deadlineTick(delay));
         scheduledCount.increment();
         inbox.add(handle);
@@ -145,7 +167,11 @@ class RealTimeWheelTimer implements WheelTimer {
             handle.cancel();
             throw new RejectedExecutionException("timer is stopped");
         }
-        wakeWorkerIfIdle();
+        if ((queued & (WAKE_EVERY - 1)) == 0) {
+            LockSupport.unpark(worker); // don't let the queue grow until the next tick, which may be far off
+        } else {
+            wakeWorkerIfIdle();
+        }
         return handle;
     }
 
@@ -169,6 +195,11 @@ class RealTimeWheelTimer implements WheelTimer {
         if (idle) {
             LockSupport.unpark(worker);
         }
+    }
+
+    /** How many handles are waiting in the inbox. For tests. */
+    long backlog() {
+        return backlog.get();
     }
 
     @Override
@@ -274,20 +305,29 @@ class RealTimeWheelTimer implements WheelTimer {
         // The other way round, a timer could arrive after the inbox was emptied and already be due by
         // the time the clock was read, and later deadlines would fire ahead of it.
         long target = Math.floorDiv(clock.nanoTime() - startNanos, tickNanos);
+        // Design note: each pass takes in only what was there when it started. Producers that keep adding
+        // cannot then hold up the timers that are due.
+        long toInsert = backlog.get();
         if (engine.pending() == 0) {
-            skipEmptyTicks(target);
+            skipEmptyTicks(target, toInsert);
         }
+        long inserted = 0;
         Handle handle;
-        while ((handle = inbox.poll()) != null) {
+        while (inserted < toInsert && (handle = inbox.poll()) != null) {
+            inserted++;
             if (handle.isPending() && tryInsert(handle) != null) {
                 refused.add(handle);
             }
         }
-        while ((handle = cancellations.poll()) != null) {
+        backlog.addAndGet(-inserted);
+        long toUnlink = Math.max(BACKLOG_ALLOWANCE, 2 * inserted); // more than arrives, so it catches up
+        while (toUnlink > 0 && (handle = cancellations.poll()) != null) {
+            toUnlink--;
             if (handle.engineTimeout != null) {
                 handle.engineTimeout.cancel(); // frees the bucket slot now rather than at the deadline
             }
         }
+        moreToUnlink = toUnlink == 0; // if so, start the next pass without waiting for a tick
         // One tick per pass is on time; every extra tick in the same pass was overdue.
         long lag = target - engine.now() - 1;
         if (lag > maxLagTicks) {
@@ -329,10 +369,13 @@ class RealTimeWheelTimer implements WheelTimer {
      * comes first. Timers that are already overdue therefore still fire in deadline order, and only the
      * ticks a timer really waited for count as lag.
      */
-    private void skipEmptyTicks(long target) {
+    private void skipEmptyTicks(long target, long arrivals) {
         long stop = target;
         boolean anyPending = false;
         for (Handle handle : inbox) {
+            if (arrivals-- <= 0) {
+                break; // the rest belong to the next pass
+            }
             if (handle.isPending()) {
                 anyPending = true;
                 stop = Math.min(stop, handle.deadlineTick);
@@ -357,7 +400,7 @@ class RealTimeWheelTimer implements WheelTimer {
             } finally {
                 idle = false;
             }
-        } else {
+        } else if (!moreToUnlink) {
             long waitNanos = nextTickNanos() - clock.nanoTime();
             if (waitNanos > 0) {
                 LockSupport.parkNanos(this, waitNanos);

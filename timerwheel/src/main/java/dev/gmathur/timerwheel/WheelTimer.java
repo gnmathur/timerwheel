@@ -37,8 +37,8 @@ public interface WheelTimer extends AutoCloseable {
     /**
      * Runs {@code task} once, after {@code delay}.
      *
-     * @throws RejectedExecutionException if the timer is stopped, or {@link Builder#maxPending} timeouts
-     *         are already pending
+     * @throws RejectedExecutionException if the timer is stopped, or if {@link Builder#maxPending}
+     *         timeouts are already pending, or too many are waiting for the worker
      * @throws IllegalArgumentException if {@code delay} is negative
      */
     Timeout schedule(Runnable task, Duration delay);
@@ -161,6 +161,10 @@ public interface WheelTimer extends AutoCloseable {
          * The most timeouts that may be pending at once. Beyond it, {@code schedule} throws
          * {@link RejectedExecutionException} rather than letting memory grow without bound. Default:
          * unlimited.
+         *
+         * <p>A cancelled timeout stops counting at once, but it takes up memory until the worker removes
+         * it. If callers schedule and cancel faster than the worker can keep up, {@code schedule} also
+         * throws once more than {@code maxPending + 65,536} timeouts are waiting for the worker.
          */
         public Builder maxPending(long maxPending) {
             if (maxPending < 1) {
