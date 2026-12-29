@@ -254,6 +254,11 @@ class RealTimeWheelTimer implements WheelTimer {
 
     /** One pass: take in new and cancelled handles, then catch the engine up with the clock. */
     void processOnce() {
+        // Design note: read the clock before emptying the inbox. Every timer handed over before this
+        // reading then enters the engine before the engine advances, so it fires in deadline order.
+        // The other way round, a timer could arrive after the inbox was emptied and already be due by
+        // the time the clock was read, and later deadlines would fire ahead of it.
+        long target = Math.floorDiv(clock.nanoTime() - startNanos, tickNanos);
         Handle handle;
         while ((handle = inbox.poll()) != null) {
             if (handle.isPending()) {
@@ -267,7 +272,6 @@ class RealTimeWheelTimer implements WheelTimer {
                 handle.engineTimeout.cancel(); // frees the bucket slot now rather than at the deadline
             }
         }
-        long target = Math.floorDiv(clock.nanoTime() - startNanos, tickNanos);
         // One tick per pass is on time; every extra tick in the same pass was overdue.
         long lag = target - engine.now() - 1;
         if (lag > maxLagTicks) {
