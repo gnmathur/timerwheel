@@ -259,6 +259,9 @@ class RealTimeWheelTimer implements WheelTimer {
         // The other way round, a timer could arrive after the inbox was emptied and already be due by
         // the time the clock was read, and later deadlines would fire ahead of it.
         long target = Math.floorDiv(clock.nanoTime() - startNanos, tickNanos);
+        if (engine.pending() == 0) {
+            skipEmptyTicks(target);
+        }
         Handle handle;
         while ((handle = inbox.poll()) != null) {
             if (handle.isPending()) {
@@ -281,6 +284,32 @@ class RealTimeWheelTimer implements WheelTimer {
             engine.advanceTo(target);
         }
         ticks = engine.now();
+    }
+
+    /**
+     * Moves an empty engine straight to where the work is, before new timers go in. An idle worker
+     * sleeps through any number of ticks. If a timer went in first, the engine would no longer be empty
+     * and would have to walk all of those ticks one by one.
+     *
+     * <p>The engine stops one tick short of the earliest new deadline, or of {@code target} if that
+     * comes first. Timers that are already overdue therefore still fire in deadline order, and only the
+     * ticks a timer really waited for count as lag.
+     */
+    private void skipEmptyTicks(long target) {
+        long stop = target;
+        boolean anyPending = false;
+        for (Handle handle : inbox) {
+            if (handle.isPending()) {
+                anyPending = true;
+                stop = Math.min(stop, handle.deadlineTick);
+            }
+        }
+        if (anyPending) {
+            stop--;
+        }
+        if (stop > engine.now()) {
+            engine.advanceTo(stop);
+        }
     }
 
     private void waitForWork() {
