@@ -266,6 +266,22 @@ class RealTimeWheelTimerTest {
     }
 
     @Test
+    void aCoarseTickDoesNotLetTheBacklogBuildUp() throws InterruptedException {
+        // The next tick is an hour away, so only the backlog itself can get the worker to clear it.
+        try (WheelTimer timer = WheelTimer.builder().tickDuration(Duration.ofHours(1)).build()) {
+            timer.schedule(() -> { }, Duration.ofHours(5));
+            for (int i = 0; i < 100_000; i++) {
+                timer.schedule(() -> { }, Duration.ofHours(5)).cancel();
+            }
+            RealTimeWheelTimer impl = (RealTimeWheelTimer) timer;
+            for (int i = 0; i < 500 && impl.backlog() >= RealTimeWheelTimer.WAKE_EVERY; i++) {
+                Thread.sleep(10);
+            }
+            assertTrue(impl.backlog() < RealTimeWheelTimer.WAKE_EVERY, "backlog " + impl.backlog());
+        }
+    }
+
+    @Test
     void aCustomClockDrivesTheTimer() throws InterruptedException {
         // A clock running 1000x fast: a one-minute timeout fires in about 60 ms of real time.
         long origin = System.nanoTime();

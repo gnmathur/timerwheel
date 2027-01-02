@@ -2,6 +2,7 @@ package dev.gmathur.timerwheel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -149,6 +150,47 @@ class WorkerPassTest {
         timer.processOnce();
         assertEquals(List.of("due at 5", "due at 53"), fired);
         assertEquals(List.of(), errors);
+    }
+
+    @Test
+    void cancelledTimersCannotPileUpBeyondTheBacklogLimit() {
+        RealTimeWheelTimer timer = newTimer(WheelTimer.builder().maxPending(1));
+        int limit = 1 + RealTimeWheelTimer.BACKLOG_ALLOWANCE;
+        for (int i = 0; i < limit; i++) {
+            timer.schedule(() -> { }, ms(10)).cancel();
+        }
+        assertEquals(0, timer.pending());
+        assertThrows(RejectedExecutionException.class, () -> timer.schedule(() -> { }, ms(10)));
+        assertEquals(0, timer.pending(), "a rejected timer is not counted");
+        assertEquals(limit, timer.stats().scheduled());
+
+        timer.processOnce(); // the worker catches up, so there is room again
+        timer.schedule(() -> fired.add("task"), ms(1));
+        clock.set(ms(1));
+        timer.processOnce();
+        assertEquals(List.of("task"), fired);
+    }
+
+    @Test
+    void timersThatKeepArrivingDoNotHoldUpAPass() {
+        TickTimer engine = TickTimer.heap();
+        RealTimeWheelTimer[] timer = new RealTimeWheelTimer[1];
+        int[] handedOver = {0};
+        // Every timer that enters the engine brings another one into the inbox, like a producer that
+        // is always a little faster than the worker.
+        TickTimer busy = (TickTimer) java.lang.reflect.Proxy.newProxyInstance(
+                TickTimer.class.getClassLoader(), new Class<?>[] {TickTimer.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("schedule") && ++handedOver[0] < 1_000) {
+                        timer[0].schedule(() -> { }, ms(500));
+                    }
+                    return method.invoke(engine, args);
+                });
+        timer[0] = newTimer(WheelTimer.builder().engine(() -> busy));
+        timer[0].schedule(() -> fired.add("task"), ms(1));
+        clock.set(ms(1));
+        timer[0].processOnce();
+        assertEquals(1, handedOver[0]);
+        assertEquals(List.of("task"), fired);
     }
 
     /** The default engine, counting how many ticks it walks one by one. */

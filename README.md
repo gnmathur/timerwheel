@@ -103,7 +103,7 @@ Everything is optional.
 | `engine(Supplier<TickTimer>)` | `hierarchicalWheel(64)` | The engine. It must supply a new, unused engine. |
 | `executor(Executor)` | none | Where tasks run. Without one, tasks run on the worker thread and must be short. A virtual-thread executor is a good choice for slow tasks. |
 | `onError(Consumer<Throwable>)` | logs via `System.Logger` | Receives exceptions thrown by tasks, and executor rejections. |
-| `maxPending(long)` | unlimited | Back-pressure: `schedule` throws `RejectedExecutionException` beyond this many pending timeouts. |
+| `maxPending(long)` | unlimited | Back-pressure: `schedule` throws `RejectedExecutionException` beyond this many pending timeouts. It also throws if more than `maxPending + 65,536` timeouts, cancelled ones included, are waiting for the worker. |
 | `threadFactory(ThreadFactory)` | daemon thread `timerwheel-N` | Creates the worker thread. |
 | `clock(NanoClock)` | `System::nanoTime` | The time source. |
 
