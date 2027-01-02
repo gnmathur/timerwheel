@@ -160,12 +160,12 @@ class ManualWheelTimerTest {
     }
 
     @Test
-    void lagIsMeasuredWhenTheClockJumps() {
+    void timeSpentIdleIsNotLag() {
         ManualWheelTimer timer = newTimer();
-        // Nothing pending, so the clock jumps 1 s in one step: the engine must catch up 100
-        // ticks in one pass, and 99 of them were overdue.
+        // Nothing pending, so the clock jumps 1 s in one step. No timer was kept waiting.
         timer.advance(Duration.ofSeconds(1));
-        assertEquals(99, timer.stats().maxLagTicks());
+        assertEquals(100, timer.stats().ticks());
+        assertEquals(0, timer.stats().maxLagTicks());
     }
 
     @Test
