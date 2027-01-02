@@ -112,6 +112,7 @@ final class HashedWheelTimer implements TickTimer, WheelNode.Owner {
     @Override
     public List<Runnable> cancelAll() {
         List<Runnable> tasks = new ArrayList<>(pending);
+        due.cancelAllInto(tasks); // not empty if a task calls this: the rest of the current tick's tasks
         for (Bucket bucket : buckets) {
             bucket.cancelAllInto(tasks);
         }

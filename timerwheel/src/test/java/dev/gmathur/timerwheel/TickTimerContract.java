@@ -305,6 +305,22 @@ interface TickTimerContract {
     }
 
     @Test
+    default void aTaskMayCancelAllIncludingTasksDueOnTheSameTick() {
+        TickTimer timer = newTimer();
+        List<Runnable> unrun = new ArrayList<>();
+        Runnable sameTick = () -> { throw new AssertionError("ran after cancelAll"); };
+        Runnable later = () -> { throw new AssertionError("ran after cancelAll"); };
+        timer.schedule(() -> unrun.addAll(timer.cancelAll()), 1);
+        Timeout t = timer.schedule(sameTick, 1);
+        timer.schedule(later, 2);
+        timer.advanceTo(3);
+        assertEquals(Set.of(sameTick, later), new HashSet<>(unrun));
+        assertEquals(2, unrun.size());
+        assertTrue(t.isCancelled());
+        assertEquals(0, timer.pending());
+    }
+
+    @Test
     default void theEngineIsReusableAfterCancelAll() {
         TickTimer timer = newTimer();
         timer.schedule(() -> { }, 5);
