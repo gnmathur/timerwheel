@@ -1,11 +1,13 @@
 package dev.gmathur.timerwheel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -112,6 +114,41 @@ class WorkerPassTest {
         assertEquals(List.of(), fired);
         assertEquals(0, engine.ticks);
         assertEquals(0, timer.stats().maxLagTicks());
+    }
+
+    @Test
+    void aTimerTheEngineCannotHoldIsCancelledAndReported() {
+        List<Throwable> errors = new ArrayList<>();
+        RealTimeWheelTimer timer = newTimer(
+                WheelTimer.builder().engine(() -> TickTimer.wheel(8)).onError(errors::add));
+        Timeout tooLong = timer.schedule(() -> fired.add("too long"), ms(20));
+        timer.schedule(() -> fired.add("fits"), ms(2));
+        timer.processOnce();
+        clock.set(ms(2));
+        timer.processOnce();
+
+        assertEquals(List.of("fits"), fired);
+        assertTrue(tooLong.isCancelled());
+        assertEquals(1, errors.size());
+        assertInstanceOf(RejectedExecutionException.class, errors.get(0));
+        assertInstanceOf(IllegalArgumentException.class, errors.get(0).getCause());
+        assertEquals(new TimerStats(2, 1, 1, 0, 2, 1), timer.stats());
+    }
+
+    @Test
+    void aValidTimerIsNotRejectedBecauseTheWorkerFellBehind() {
+        List<Throwable> errors = new ArrayList<>();
+        RealTimeWheelTimer timer = newTimer(
+                WheelTimer.builder().engine(() -> TickTimer.wheel(8)).onError(errors::add));
+        timer.schedule(() -> fired.add("due at 5"), ms(5));
+        timer.processOnce();
+        clock.set(ms(50)); // the worker stalls with a timer in the engine
+        timer.schedule(() -> fired.add("due at 53"), ms(3));
+        timer.processOnce();
+        clock.set(ms(53));
+        timer.processOnce();
+        assertEquals(List.of("due at 5", "due at 53"), fired);
+        assertEquals(List.of(), errors);
     }
 
     /** The default engine, counting how many ticks it walks one by one. */

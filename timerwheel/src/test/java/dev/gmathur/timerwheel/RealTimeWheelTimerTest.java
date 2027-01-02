@@ -227,6 +227,45 @@ class RealTimeWheelTimerTest {
     }
 
     @Test
+    void aRejectedTimerDoesNotKillTheWorker() throws InterruptedException {
+        CountDownLatch reported = new CountDownLatch(1);
+        try (WheelTimer timer = WheelTimer.builder()
+                .engine(() -> TickTimer.wheel(1024))
+                .onError(error -> reported.countDown())
+                .build()) {
+            Timeout tooLong = timer.schedule(() -> { }, Duration.ofHours(1));
+            assertTrue(reported.await(5, TimeUnit.SECONDS));
+            assertTrue(tooLong.isCancelled());
+
+            CountDownLatch fired = new CountDownLatch(1);
+            timer.schedule(fired::countDown, Duration.ofMillis(5));
+            assertTrue(fired.await(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aFailingEngineDoesNotKillTheWorker() throws InterruptedException {
+        AtomicInteger failures = new AtomicInteger(1);
+        TickTimer engine = TickTimer.heap();
+        TickTimer flaky = (TickTimer) java.lang.reflect.Proxy.newProxyInstance(
+                TickTimer.class.getClassLoader(), new Class<?>[] {TickTimer.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("advanceTo") && engine.pending() > 0
+                            && failures.getAndDecrement() > 0) {
+                        throw new IllegalStateException("engine failure");
+                    }
+                    return method.invoke(engine, args);
+                });
+        Queue<Throwable> errors = new ConcurrentLinkedQueue<>();
+        try (WheelTimer timer = WheelTimer.builder().engine(() -> flaky).onError(errors::add).build()) {
+            CountDownLatch fired = new CountDownLatch(1);
+            timer.schedule(fired::countDown, Duration.ofMillis(5));
+            assertTrue(fired.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals(1, errors.size());
+        assertInstanceOf(IllegalStateException.class, errors.peek());
+    }
+
+    @Test
     void aCustomClockDrivesTheTimer() throws InterruptedException {
         // A clock running 1000x fast: a one-minute timeout fires in about 60 ms of real time.
         long origin = System.nanoTime();

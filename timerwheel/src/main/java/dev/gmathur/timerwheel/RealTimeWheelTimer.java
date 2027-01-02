@@ -3,6 +3,7 @@ package dev.gmathur.timerwheel;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -61,6 +62,9 @@ class RealTimeWheelTimer implements WheelTimer {
     private final Queue<Handle> inbox = new ConcurrentLinkedQueue<>();
     /** Handles cancelled after (possibly) reaching the engine, whose engine node can now be freed. */
     private final Queue<Handle> cancellations = new ConcurrentLinkedQueue<>();
+
+    /** Handles the engine refused on this pass, to be tried once more. Engine thread only. */
+    private final Queue<Handle> refused = new ArrayDeque<>();
 
     private final AtomicInteger state = new AtomicInteger(RUNNING);
     private final AtomicLong pending = new AtomicLong();
@@ -224,6 +228,11 @@ class RealTimeWheelTimer implements WheelTimer {
                 unrun.add(handle);
             }
         }
+        while ((handle = refused.poll()) != null) { // only if the engine failed part-way through a pass
+            if (handle.cancel()) {
+                unrun.add(handle);
+            }
+        }
         cancellations.clear();
         return List.copyOf(unrun);
     }
@@ -247,7 +256,13 @@ class RealTimeWheelTimer implements WheelTimer {
     private void workerLoop() {
         while (state.get() == RUNNING) {
             Thread.interrupted(); // interrupts are not a way to stop the timer; stop() is
-            processOnce();
+            try {
+                processOnce();
+            } catch (Throwable failure) {
+                // Only an engine or a clock can get us here, because tasks are already shielded. Every
+                // pending timer depends on this thread, so report the failure and carry on.
+                onError.accept(failure);
+            }
             waitForWork();
         }
     }
@@ -264,10 +279,8 @@ class RealTimeWheelTimer implements WheelTimer {
         }
         Handle handle;
         while ((handle = inbox.poll()) != null) {
-            if (handle.isPending()) {
-                // A deadline that has already passed fires on the very next tick: late, never early.
-                long delay = Math.max(1, handle.deadlineTick - engine.now());
-                handle.engineTimeout = engine.schedule(handle, delay);
+            if (handle.isPending() && tryInsert(handle) != null) {
+                refused.add(handle);
             }
         }
         while ((handle = cancellations.poll()) != null) {
@@ -284,6 +297,27 @@ class RealTimeWheelTimer implements WheelTimer {
             engine.advanceTo(target);
         }
         ticks = engine.now();
+        while ((handle = refused.poll()) != null) {
+            // Design note: a second try, now that the engine has caught up with the clock. An engine with
+            // a delay limit counts from its own current tick, so if it was behind, even a short delay
+            // can have looked too long the first time.
+            Throwable reason = handle.isPending() ? tryInsert(handle) : null;
+            if (reason != null && handle.cancel()) {
+                onError.accept(new RejectedExecutionException("the engine refused " + handle, reason));
+            }
+        }
+    }
+
+    /** Puts a handle in the engine. Returns why the engine refused it, or null if it did not. */
+    private Throwable tryInsert(Handle handle) {
+        // A deadline that has already passed fires on the very next tick: late, never early.
+        long delay = Math.max(1, handle.deadlineTick - engine.now());
+        try {
+            handle.engineTimeout = engine.schedule(handle, delay);
+            return null;
+        } catch (Throwable reason) {
+            return reason;
+        }
     }
 
     /**
