@@ -38,8 +38,8 @@ are package-private and created by static factories, so callers depend on interf
 ./mvnw verify
 ```
 
-That compiles with `-Xlint:all` (there are no warnings), runs the 219
-tests, and builds three jars in `timerwheel/target/`: the library, its sources and its Javadoc.
+That compiles with `-Xlint:all` (there are no warnings), runs the tests, and
+builds three jars in `timerwheel/target/`: the library, its sources and its Javadoc.
 It also builds the benchmark jar, `benchmarks/target/benchmarks.jar`.
 
 Other useful commands:
@@ -68,13 +68,20 @@ and, if your code is a module, `requires dev.gmathur.timerwheel;` in its `module
 ### A request timeout
 
 ```java
-try (WheelTimer timer = WheelTimer.builder().tickDuration(Duration.ofMillis(10)).build()) {
+// Create one timer when the application starts, and share it between all requests.
+WheelTimer timer = WheelTimer.builder().tickDuration(Duration.ofMillis(10)).build();
+
+CompletableFuture<Response> send(Query query) {
     CompletableFuture<Response> request = client.send(query);
 
     Timeout timeout = timer.schedule(
             () -> request.completeExceptionally(new TimeoutException()), Duration.ofSeconds(2));
     request.whenComplete((response, error) -> timeout.cancel()); // the usual case: answered in time
+    return request;
 }
+
+// Close the timer when the application shuts down. Timeouts that are still pending never run.
+timer.close();
 ```
 
 `schedule` and `cancel` can be called from any thread and never block. `close()` (or `stop()`)
@@ -142,9 +149,14 @@ while (running) {
 - **Never early.** A deadline is rounded up to a tick, and a task runs on the first tick at or after
   it. In practice that means up to one tick late, plus any delay from the OS, GC or other tasks.
 - **Ordered.** Tasks due on the same tick run in the order they were scheduled. Tasks due on
-  different ticks run in deadline order.
+  different ticks run in deadline order. Two cases are outside this guarantee. A timeout can run
+  late, after one with a later deadline, if the thread calling `schedule` is paused before the call
+  returns. And with an `executor`, tasks are *handed over* in this order, but the executor decides
+  when each one runs.
 - **Exactly once, or not at all.** A cancel racing with expiry has exactly one winner, decided by a
   single compare-and-set. `cancel()` returns `true` only if the task will never run.
+- **Quiet after `stop()`.** Nothing is handed over to run once `stop()` returns. With an `executor`,
+  tasks that were handed over earlier may still start afterwards.
 - **Failures are contained.** A task that throws never stops the timer.
 - **Late, not lost.** If the worker falls behind (a long GC pause, a slow task), it catches up tick
   by tick on its next pass. `stats().maxLagTicks()` tells you how far behind it ever got.
@@ -176,7 +188,7 @@ Notable design ideas, each explained in a comment next to the code:
 
 ## Tests
 
-219 tests in `timerwheel/src/test/java`:
+The tests are in `timerwheel/src/test/java`:
 
 - `TickTimerContract` and `UnboundedDelayContract`: JUnit interfaces with the behaviour every engine
   promises. Each engine's test class implements them, so all four engines face the same tests.
